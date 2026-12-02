@@ -1,11 +1,11 @@
 """Training loop of the regression network (part b/c) and its cross-validation."""
 
 import numpy as np
-from sklearn.model_selection import KFold
-from activations import sigmoid, sigmoid_der, identity, identity_der
+from sklearn.model_selection import KFold, GroupKFold
+from activations import sigmoid, sigmoid_der, identity, identity_der, tanh, tanh_der
 from feedforward import backpropagation_batch, cost_batch, feed_forward_batch, setup_NN
 from optimisers import optimiser_step
-
+from task_d import train_penalised
 
 #function from exercises, tweaked to match the project
 def train(layers, X, y, X_test, y_test, step, act, act_der, gamma, epochs, batch_size=None, seed=2026):
@@ -45,3 +45,24 @@ def cv_mse_nopen(x_tr, y_tr, hidden, nlayer, gamma=0.01, lam=0, norm=None, k=5, 
 
         scores.append(hist[-10:, 2].mean())
     return float(np.mean(scores)), float(np.std(scores))/np.sqrt(len(scores))
+
+
+def cv_mse(x_tr, y_tr, hidden, gamma, lam, norm, k=5, epochs=200, groups=None, batch_size=1024):
+    """k-fold CV MSE on the training data for one network setting (mean and standard error over the folds).
+    If groups (the year of every row) is given, GroupKFold is used so that all rows of a year are in the same fold
+    (no leakage between months / grid points of the same year). Otherwise a shuffled KFold on the rows is used.
+    The validation MSE of a fold is averaged over the last 10 epochs, to remove jittering.
+    batch_size: minibatch size of the training (large batches = far fewer, cheaper Python-level updates)."""
+    scores = []
+    splitter = GroupKFold(k).split(x_tr, groups=groups) if groups is not None \
+        else KFold(k, shuffle=True, random_state=2026).split(x_tr)
+    for tr, va in splitter:
+        layers, act, der = setup_NN(x_tr.shape, y_tr.shape, hidden, activation_funcs=tanh, activation_ders=tanh_der, activation_output=identity, activation_output_der=identity_der)
+
+        _, hist = train_penalised(layers, x_tr[tr], y_tr[tr], x_tr[va], y_tr[va],
+                                  "adam", act, der, gamma, epochs, lam, norm, batch_size=batch_size)
+        scores.append(hist[-10:, 2].mean())
+    print(f"CV MSE for gamma={gamma}, lambda={lam}, norm={norm}: {np.mean(scores):.4f}")
+    return float(np.mean(scores)), float(np.std(scores)) / np.sqrt(len(scores))   # mean and standard error, as cv_mse_nopen
+
+

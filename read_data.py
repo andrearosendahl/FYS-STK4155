@@ -3,6 +3,7 @@ import numpy as np
 from reading_noresm import read_noresm_cmor, Modelinfo, global_avg
 import functions_heatbudget as fhb
 import xarray as xr
+import shap
 
 #Reading the NorESM data, for a specific model and time period
 def read_data(period="historical"):
@@ -44,53 +45,137 @@ def read_data(period="historical"):
     return var, base
 
 
+# Load SEB data
 
-# Load SEB data, split into train and test and scale the data based on the training set
-def load_SEB_data():
-    """Returns numpy arrays (x_tr, y_tr, x_te, y_te) with shapes (N, 6) and (N, 1).
-    Works directly with the own NN code (numpy/JAX); use torch.tensor(...) for the PyTorch model."""
-    
-    ds, base = read_data(period="historical")
-    
-    ds_mean = global_avg(ds.drop_vars(["time_bnds","lat_bnds","lon_bnds"]))  # Global average of the dataset
-    base_mean = global_avg(base.drop_vars(["time_bnds","lat_bnds","lon_bnds"])).mean(dim="time")  # Global average of the dataset        
-    ptc_temp = fhb.partial_temperature_contributions(ds_mean,base_mean)
+SEB_NAMES = ["SAF", "CRE", "HSTORE", "HFLUX", "SWCS", "LWCS"]
+
+# Extra (non-SEB) inputs. Choose from "lat", "lon", "month"; use () for the SEB terms only.
+# lon and month are cyclic, so they enter as sin/cos pairs (lon 359 and lon 0 are neighbours, as are Dec and Jan).
+EXTRA_FEATURES = ("lat", "lon")#, "month")
+EXTRA_COLS = {"lat": ["lat"], "lon": ["sin_lon", "cos_lon"], "month": ["sin_month", "cos_month"]}
+FEATURE_NAMES = SEB_NAMES + [c for e in EXTRA_FEATURES for c in EXTRA_COLS[e]]
+
+#Dictionaries with info for the partial temperature contribution calculations
+SEASON_MONTHS = {"summer": [6, 7, 8], "winter": [12, 1, 2]}
+_PTC_CACHE = {}   # (period, season) -> Arctic partial temperature fluxes (loaded). _PTC_CACHE.clear() frees the memory.
+
+def get_ptc(period="historical", season="summer"):
+    """Partial temperature fluxes (SEB terms, dts, PTC_sum) for the Arctic (lat >= 66) and one season.
+    Read and computed only once per (period, season); later calls return the cached result."""
+    key = (period, season)
+    if key not in _PTC_CACHE:
+        if season not in SEASON_MONTHS:
+            raise ValueError(f"season must be one of {list(SEASON_MONTHS)}")
+        months = SEASON_MONTHS[season]
+        ds, base = read_data(period=period)
+        # select season and Arctic BEFORE the computation (much less data); month from the index avoids the .dt accessor
+        ds_s = ds.isel(time=np.isin(ds.get_index("time").month, months)).sel(lat=slice(66, None))
+        base_s = base.isel(time=np.isin(base.get_index("time").month, months)).sel(lat=slice(66, None))
+        _PTC_CACHE[key] = fhb.partial_temperature_fluxes(ds_s, base_s.mean(dim="time")).load()
+    return _PTC_CACHE[key]
 
 
-    SAF = ptc_temp.SAF #surface albedo feedback
-    CRE = ptc_temp.CRE #cloud radiative effect
-    HSTORE = ptc_temp.HSTORE #heat storage
-    HFLUX = ptc_temp.HFLUX  #heat fluxes
-    SWCS = ptc_temp.SWCS #shortwave clear-sky
-    LWCS = ptc_temp.LWCS #longwave clear-sky
-    dts = ptc_temp.dts #change in surface temperature (dts = ts - ts_base)
-    
-    # Stack inputs and normalize
-    input_tr = np.stack([SAF.sel(time=slice('1985-01-01', '2004-12-31')).values,
-                       CRE.sel(time=slice('1985-01-01', '2004-12-31')).values,
-                       HSTORE.sel(time=slice('1985-01-01', '2004-12-31')).values,
-                       HFLUX.sel(time=slice('1985-01-01', '2004-12-31')).values,
-                       SWCS.sel(time=slice('1985-01-01', '2004-12-31')).values,
-                       LWCS.sel(time=slice('1985-01-01', '2004-12-31')).values], axis=1)
+def load_SEB_data(return_gridinfo=False, split="blocks", n_test_years=10, block_len=2, seed=2026,
+                  extra=None, period="historical", season="summer", dtype=np.float64):
+    """Returns numpy arrays (x_tr, y_tr, x_te, y_te) with shapes (N, n_features) and (N, 1).
 
-    input_te = np.stack([SAF.sel(time=slice('2005-01-01', '2014-12-31')).values,
-                       CRE.sel(time=slice('2005-01-01', '2014-12-31')).values,
-                       HSTORE.sel(time=slice('2005-01-01', '2014-12-31')).values,
-                       HFLUX.sel(time=slice('2005-01-01', '2014-12-31')).values,
-                       SWCS.sel(time=slice('2005-01-01', '2014-12-31')).values,
-                       LWCS.sel(time=slice('2005-01-01', '2014-12-31')).values], axis=1)
+    Inputs: the 6 SEB terms, plus the features in `extra` (default EXTRA_FEATURES: "lat", "lon", "month";
+    the column names are in FEATURE_NAMES / gridinfo["feature_names"]).
 
-    # Targets as numpy arrays of shape (N, 1)
-    target_tr = dts.sel(time=slice('1985-01-01', '2004-12-31')).values.reshape(-1, 1)
-    target_te = dts.sel(time=slice('2005-01-01', '2014-12-31')).values.reshape(-1, 1)
+    split = "blocks":        the 30 years are cut into consecutive blocks of block_len years and
+                             ceil(n_test_years / block_len) blocks are drawn at random as the test set
+                             (block_len=1 gives single random years). Tests interpolation.
+    split = "chronological": the last n_test_years are the test set. Tests extrapolation.
 
-    # Standardise both sets with the statistics of the TRAINING set
-    x_mean, x_std = input_tr.mean(axis=0), input_tr.std(axis=0)
-    y_mean, y_std = target_tr.mean(), target_tr.std()
+    With return_gridinfo=True a dict is also returned, with what is needed to map predictions back
+    to (time, lat, lon) (see to_grid) and the year of every training row (groups_tr, for GroupKFold).
+    dtype: np.float64 for the own NN / JAX code, np.float32 is enough (and half the memory) for PyTorch."""
 
-    input_tr = (input_tr - x_mean) / x_std
-    input_te = (input_te - x_mean) / x_std
-    target_tr = (target_tr - y_mean) / y_std
-    target_te = (target_te - y_mean) / y_std
+    if extra is None:
+        extra = EXTRA_FEATURES
 
-    return input_tr, target_tr, input_te, target_te
+    ptc = get_ptc(period, season)                       # cached: the slow part is only done once
+    dims = ("time", "lat", "lon")
+    T, Y, X = (ptc.sizes[d] for d in dims)
+    shp, n_space = (T, Y, X), Y * X
+
+    tindex = ptc.get_index("time")
+    years, months = np.asarray(tindex.year), np.asarray(tindex.month)
+
+    # ---- all features in ONE array (T, Y, X, F); C-order flattening of (T, Y, X) is kept ----
+    seb = ptc[SEB_NAMES].to_array("var").transpose(*dims, "var").values            # (T, Y, X, 6)
+    lon = np.deg2rad(ptc.lon.values)
+    ang = 2 * np.pi * (months - 1) / 12
+    extra_cols = {
+        "lat":   [ptc.lat.values[None, :, None]],
+        "lon":   [np.sin(lon)[None, None, :], np.cos(lon)[None, None, :]],
+        "month": [np.sin(ang)[:, None, None], np.cos(ang)[:, None, None]],
+    }
+    cols = [seb] + [np.broadcast_to(c, shp)[..., None] for e in extra for c in extra_cols[e]]
+    feats = np.concatenate(cols, axis=-1).astype(dtype, copy=False)                # (T, Y, X, F)
+    target = ptc.dts.transpose(*dims).values.astype(dtype, copy=False)             # (T, Y, X)
+    F = feats.shape[-1]
+    feature_names = SEB_NAMES + [c for e in extra for c in EXTRA_COLS[e]]
+
+    # ---- split by whole YEARS (a year is never split between train and test) ----
+    uy = np.unique(years)
+    if split == "chronological":                        # last n_test_years = test set
+        te_years = uy[-n_test_years:]
+    elif split == "blocks":                             # random blocks of block_len years = test set
+        blocks = [uy[i:i + block_len] for i in range(0, len(uy), block_len)]
+        n_te_blocks = int(np.ceil(n_test_years / block_len))
+        pick = np.random.default_rng(seed).choice(len(blocks), size=n_te_blocks, replace=False)
+        te_years = np.sort(np.concatenate([blocks[i] for i in pick]))
+    else:
+        raise ValueError("split must be 'blocks' or 'chronological'")
+    is_te = np.isin(years, te_years)
+    te_idx, tr_idx = np.flatnonzero(is_te), np.flatnonzero(~is_te)
+
+    # ---- flatten (index on the time axis, then reshape) ----
+    x_tr, x_te = feats[tr_idx].reshape(-1, F), feats[te_idx].reshape(-1, F)
+    y_tr, y_te = target[tr_idx].reshape(-1, 1), target[te_idx].reshape(-1, 1)
+
+    # year of every training row (time is the slowest axis) -> groups for GroupKFold
+    groups_tr = np.repeat(years[tr_idx], n_space)
+
+    # ---- remove NaN rows (remember where the test NaNs were, for to_grid) ----
+    valid_tr = ~(np.isnan(x_tr).any(1) | np.isnan(y_tr[:, 0]))
+    valid_te = ~(np.isnan(x_te).any(1) | np.isnan(y_te[:, 0]))
+    shape_te = (len(te_idx), Y, X)
+    assert valid_te.shape[0] == np.prod(shape_te), (valid_te.shape, shape_te)
+
+    x_tr, y_tr, groups_tr = x_tr[valid_tr], y_tr[valid_tr], groups_tr[valid_tr]     # boolean indexing copies
+    x_te, y_te = x_te[valid_te], y_te[valid_te]
+
+    # ---- standardise with the TRAINING statistics (in place, no extra copies) ----
+    x_mean, x_std = x_tr.mean(axis=0), x_tr.std(axis=0)
+    y_mean, y_std = y_tr.mean(), y_tr.std()
+    for a in (x_tr, x_te):
+        a -= x_mean
+        a /= x_std
+    for a in (y_tr, y_te):
+        a -= y_mean
+        a /= y_std
+
+    if not return_gridinfo:
+        return x_tr, y_tr, x_te, y_te
+
+    coords_te = {"time": ptc.time.values[te_idx], "lat": ptc.lat.values, "lon": ptc.lon.values}
+    gridinfo = dict(valid_te=valid_te, shape_te=shape_te, coords_te=coords_te,
+                    y_mean=y_mean, y_std=y_std, dims=dims, te_years=te_years, groups_tr=groups_tr,
+                    feature_names=feature_names)
+    return x_tr, y_tr, x_te, y_te, gridinfo
+
+
+def to_grid(pred, gridinfo, name="dts"):
+    """Standardised predictions/targets on the valid test rows -> DataArray (time, lat, lon) in K."""
+    full = np.full(gridinfo["valid_te"].shape[0], np.nan)
+    full[gridinfo["valid_te"]] = np.asarray(pred).ravel() * gridinfo["y_std"] + gridinfo["y_mean"]
+    return xr.DataArray(full.reshape(gridinfo["shape_te"]), dims=gridinfo["dims"],
+                        coords=gridinfo["coords_te"], name=name)
+
+# Convert SHAP values from standardised units to Kelvin (y was standardised with y_std)
+def to_explanation(values, base, data,gridinfo):
+    return shap.Explanation(values=values * gridinfo["y_std"],
+                            base_values=np.full(len(values), float(np.ravel(base)[0]) * gridinfo["y_std"] + gridinfo["y_mean"]),
+                            data=data, feature_names=gridinfo["feature_names"])
