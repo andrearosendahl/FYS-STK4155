@@ -6,7 +6,8 @@ import xarray as xr
 import shap
 
 #Reading the NorESM data, for a specific model and time period
-def read_data(period="historical",dataset=None):
+SEASON_MONTHS = {"summer": [6, 7, 8], "winter": [12, 1, 2]}
+def read_data(period="historical",season = "winter", dataset=None):
     """    INPUT    """
     modelname = "NorESM2-MM"  # name of model
     realiz = "r1i1p1f1"  # ensemble member
@@ -31,7 +32,10 @@ def read_data(period="historical",dataset=None):
     model = Modelinfo(name=modelname, activity_id=activity_id, expid=exps, realiz=realiz)
 
     #Reading the different experiments and getting the 30 year periods
-    if not dataset:
+    if dataset == "sample": #already selected relevant season and Arctic region
+        var_s = xr.open_dataset(f"data/var_{period}_{season}.nc")
+        base_s = xr.open_dataset(f"data/base_{period}_{season}.nc")
+    else:
         if period == "historical":
             var = fhb.read_atmos_data(model=model,first_year = 1985,last_year = 2014)
             base = fhb.read_atmos_data(model=model,first_year = 1850,last_year = 1879)
@@ -39,15 +43,18 @@ def read_data(period="historical",dataset=None):
             var = fhb.read_atmos_data(model=model,first_year = 2071,last_year = 2100)
             model_base = Modelinfo(name=modelname, activity_id="CMIP", expid="historical", realiz=realiz)
             base = fhb.read_atmos_data(model=model_base,first_year = 1985,last_year = 2014)
-    else:
-        if period == "historical":
-            var = xr.open_dataset("data/var_hist_sample.nc")
-            base = xr.open_dataset("data/base_hist_sample.nc")
-        elif period == "ssp585":
-            var = xr.open_dataset("data/var_fut_sample.nc")
-            base = xr.open_dataset("data/base_fut_sample.nc")
 
-    return var, base
+        if season not in SEASON_MONTHS:
+            raise ValueError(f"season must be one of {list(SEASON_MONTHS)}")
+        months = SEASON_MONTHS[season]
+
+        # select season and Arctic
+        var_s = var.isel(time=np.isin(var.get_index("time").month, months)).sel(lat=slice(66, None))
+        base_s = base.isel(time=np.isin(base.get_index("time").month, months)).sel(lat=slice(66, None))
+        # var_s.to_netcdf(f"data/var_{period}_{season}.nc")
+        # base_s.to_netcdf(f"data/base_{period}_{season}.nc")
+
+    return var_s, base_s
 
 
 # Load SEB data
@@ -60,28 +67,21 @@ EXTRA_FEATURES = ("lat", "lon")#, "month")
 EXTRA_COLS = {"lat": ["lat"], "lon": ["sin_lon", "cos_lon"], "month": ["sin_month", "cos_month"]}
 FEATURE_NAMES = SEB_NAMES + [c for e in EXTRA_FEATURES for c in EXTRA_COLS[e]]
 
-#Dictionaries with info for the partial temperature contribution calculations
-SEASON_MONTHS = {"summer": [6, 7, 8], "winter": [12, 1, 2]}
+#Dictionary with info for the partial temperature contribution calculations
 _PTC_CACHE = {}   # (period, season) -> Arctic partial temperature fluxes (loaded). _PTC_CACHE.clear() frees the memory.
 
-def get_ptc(period="historical", season="summer"):
+def get_ptc(period="historical", season="winter"):
     """Partial temperature fluxes (SEB terms, dts, PTC_sum) for the Arctic (lat >= 66) and one season.
     Read and computed only once per (period, season); later calls return the cached result."""
     key = (period, season)
     if key not in _PTC_CACHE:
-        if season not in SEASON_MONTHS:
-            raise ValueError(f"season must be one of {list(SEASON_MONTHS)}")
-        months = SEASON_MONTHS[season]
-        ds, base = read_data(period=period,dataset="sample")
-        # select season and Arctic BEFORE the computation (much less data); month from the index avoids the .dt accessor
-        ds_s = ds.isel(time=np.isin(ds.get_index("time").month, months)).sel(lat=slice(66, None))
-        base_s = base.isel(time=np.isin(base.get_index("time").month, months)).sel(lat=slice(66, None))
-        _PTC_CACHE[key] = fhb.partial_temperature_fluxes(ds_s, base_s.mean(dim="time")).load()
+        ds, base = read_data(period=period,season=season,dataset="sample")
+        _PTC_CACHE[key] = fhb.partial_temperature_fluxes(ds, base.mean(dim="time")).load()
     return _PTC_CACHE[key]
 
 
 def load_SEB_data(return_gridinfo=False, split="blocks", n_test_years=10, block_len=2, seed=2026,
-                  extra=None, period="historical", season="summer", dtype=np.float64):
+                  extra=None, period="historical", season="winter", dtype=np.float64):
     """Returns numpy arrays (x_tr, y_tr, x_te, y_te) with shapes (N, n_features) and (N, 1).
 
     Inputs: the 6 SEB terms, plus the features in `extra` (default EXTRA_FEATURES: "lat", "lon", "month";
