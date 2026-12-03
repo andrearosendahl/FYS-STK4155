@@ -22,4 +22,4 @@ dependencies:
     - torch
     - jax==0.11.1
 # Run the following command to create the environment:
-#   conda env create /scratch/andrear/envs/SEB_NN --file environment_NN.yml 
+#   conda env create /nird/datapeak/NS9560K/users/andrear/conda/SEB_NN3 --file environment_NN.yml 

@@ -38,11 +38,11 @@ def identity(z):
 def identity_der(z):
     return jnp.ones_like(z)
 
-
+# This is added for project 3
 def tanh(z): 
     return jnp.tanh(z)
 
-
+# This is added for project 3
 def tanh_der(z): 
     return 1 - jnp.tanh(z)**2
 
