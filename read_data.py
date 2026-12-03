@@ -6,7 +6,7 @@ import xarray as xr
 import shap
 
 #Reading the NorESM data, for a specific model and time period
-def read_data(period="historical"):
+def read_data(period="historical",dataset=None):
     """    INPUT    """
     modelname = "NorESM2-MM"  # name of model
     realiz = "r1i1p1f1"  # ensemble member
@@ -31,16 +31,21 @@ def read_data(period="historical"):
     model = Modelinfo(name=modelname, activity_id=activity_id, expid=exps, realiz=realiz)
 
     #Reading the different experiments and getting the 30 year periods
-    if period == "historical":
-        var = fhb.read_atmos_data(model=model,first_year = 1985,last_year = 2014)
-        base = fhb.read_atmos_data(model=model,first_year = 1850,last_year = 1879)
-    elif period == "ssp585":
-        var = fhb.read_atmos_data(model=model,first_year = 2071,last_year = 2100)
-        model_base = Modelinfo(name=modelname, activity_id="CMIP", expid="historical", realiz=realiz)
-        base = fhb.read_atmos_data(model=model_base,first_year = 1985,last_year = 2014)
-    elif period == "sample":
-        var = xr.open_dataset("ds_sample.nc")
-        base = xr.open_dataset("base_sample.nc")
+    if not dataset:
+        if period == "historical":
+            var = fhb.read_atmos_data(model=model,first_year = 1985,last_year = 2014)
+            base = fhb.read_atmos_data(model=model,first_year = 1850,last_year = 1879)
+        elif period == "ssp585":
+            var = fhb.read_atmos_data(model=model,first_year = 2071,last_year = 2100)
+            model_base = Modelinfo(name=modelname, activity_id="CMIP", expid="historical", realiz=realiz)
+            base = fhb.read_atmos_data(model=model_base,first_year = 1985,last_year = 2014)
+    else:
+        if period == "historical":
+            var = xr.open_dataset("data/var_hist_sample.nc")
+            base = xr.open_dataset("data/base_hist_sample.nc")
+        elif period == "ssp585":
+            var = xr.open_dataset("data/var_fut_sample.nc")
+            base = xr.open_dataset("data/base_fut_sample.nc")
 
     return var, base
 
@@ -67,7 +72,7 @@ def get_ptc(period="historical", season="summer"):
         if season not in SEASON_MONTHS:
             raise ValueError(f"season must be one of {list(SEASON_MONTHS)}")
         months = SEASON_MONTHS[season]
-        ds, base = read_data(period=period)
+        ds, base = read_data(period=period,dataset="sample")
         # select season and Arctic BEFORE the computation (much less data); month from the index avoids the .dt accessor
         ds_s = ds.isel(time=np.isin(ds.get_index("time").month, months)).sel(lat=slice(66, None))
         base_s = base.isel(time=np.isin(base.get_index("time").month, months)).sel(lat=slice(66, None))
