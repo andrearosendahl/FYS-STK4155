@@ -14,10 +14,13 @@ conda env create -f environment_NN.yml
 conda activate SEB_NN
 ```
 
-Open the ```00_main.ipynb``` notebook and run its cells as described. 
+Open the ```00_main.ipynb``` notebook (in code folder) and run its cells as described. 
 
 
 ## Content
+
+```data/```: folder including the datasets used for analysis. <br />
+```code/```: folder including all python scripts and the main notebook that are used for running.
 
 #### Notebook and report
 ``` 00_main.ipynb``` - the main notebook, loads the data, runs the different machine learning models and compares the output with each other and with the linear approximation  <br />
@@ -37,4 +40,4 @@ Open the ```00_main.ipynb``` notebook and run its cells as described.
 ```read_data.py``` - reading the datasets, getting the right time periods and preparing for input through train/test splitting and standardisation. <br />
 ```reading_noresm``` - reading the NorESM2 data in its original CMIP6 format. <br />
 
-Note: Some of the functions are created in project 2 and reused here. In the python modules where new functions are added, this is noted in the relevant file. Functions from project 2 that are not used, are kept in the files for continuity and simpler comparison with the previous project. 
+Note: Some of the functions are created in [project 2](https://github.com/lukasMK01/FYS-STK4155/tree/main) (with collaborators) and reused here. In the python modules where new functions are added, this is noted in the relevant file. Functions from project 2 that are not used, are kept in the files for continuity and simpler comparison with the previous project. 
