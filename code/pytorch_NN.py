@@ -1,5 +1,10 @@
 
-#The skeleton in this cell is provided by Claude, I have made some changes to fit the data and problem.
+""" LLM-assisted
+    ------------
+    Tool: Claude (November 2026)
+    Role: Skeleton for initialising and training the NN, getting the prediction on the test set code. 
+    I have made some modifications and additions.
+"""
 
 import torch
 import torch.nn as nn

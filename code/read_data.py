@@ -33,8 +33,8 @@ def read_data(period="historical",season = "winter", dataset=None):
 
     #Reading the different experiments and getting the 30 year periods
     if dataset == "sample": #already selected relevant season and Arctic region
-        var_s = xr.open_dataset(f"data/var_{period}_{season}.nc")
-        base_s = xr.open_dataset(f"data/base_{period}_{season}.nc")
+        var_s = xr.open_dataset(f"../data/var_{period}_{season}.nc")
+        base_s = xr.open_dataset(f"../data/base_{period}_{season}.nc")
     else:
         if period == "historical":
             var = fhb.read_atmos_data(model=model,first_year = 1985,last_year = 2014)
@@ -51,8 +51,8 @@ def read_data(period="historical",season = "winter", dataset=None):
         # select season and Arctic
         var_s = var.isel(time=np.isin(var.get_index("time").month, months)).sel(lat=slice(66, None))
         base_s = base.isel(time=np.isin(base.get_index("time").month, months)).sel(lat=slice(66, None))
-        # var_s.to_netcdf(f"data/var_{period}_{season}.nc")
-        # base_s.to_netcdf(f"data/base_{period}_{season}.nc")
+        # var_s.to_netcdf(f"../data/var_{period}_{season}.nc")
+        # base_s.to_netcdf(f"../data/base_{period}_{season}.nc")
 
     return var_s, base_s
 
@@ -72,7 +72,9 @@ _PTC_CACHE = {}   # (period, season) -> Arctic partial temperature fluxes (loade
 
 def get_ptc(period="historical", season="winter"):
     """Partial temperature fluxes (SEB terms, dts, PTC_sum) for the Arctic (lat >= 66) and one season.
-    Read and computed only once per (period, season); later calls return the cached result."""
+    Read and computed only once per (period, season); later calls return the cached result.
+    LLM-assisted: Claude, made changes to existing function for more efficiency and flexibility, and added the description of the function
+    """
     key = (period, season)
     if key not in _PTC_CACHE:
         ds, base = read_data(period=period,season=season,dataset="sample")
@@ -94,7 +96,9 @@ def load_SEB_data(return_gridinfo=False, split="blocks", n_test_years=10, block_
 
     With return_gridinfo=True a dict is also returned, with what is needed to map predictions back
     to (time, lat, lon) (see to_grid) and the year of every training row (groups_tr, for GroupKFold).
-    dtype: np.float64 for the own NN / JAX code, np.float32 is enough (and half the memory) for PyTorch."""
+    dtype: np.float64 for the own NN / JAX code, np.float32 is enough (and half the memory) for PyTorch.
+    LLM-assisted: Claude, made changes to existing function for more efficiency and flexibility, and added the description of the function
+    """
 
     if extra is None:
         extra = EXTRA_FEATURES
@@ -173,14 +177,18 @@ def load_SEB_data(return_gridinfo=False, split="blocks", n_test_years=10, block_
 
 
 def to_grid(pred, gridinfo, name="dts"):
-    """Standardised predictions/targets on the valid test rows -> DataArray (time, lat, lon) in K."""
+    """Standardised predictions/targets on the valid test rows -> DataArray (time, lat, lon) in K.
+    LLM-assisted: Claude, created function with description, validated and tested by me
+    """
     full = np.full(gridinfo["valid_te"].shape[0], np.nan)
     full[gridinfo["valid_te"]] = np.asarray(pred).ravel() * gridinfo["y_std"] + gridinfo["y_mean"]
     return xr.DataArray(full.reshape(gridinfo["shape_te"]), dims=gridinfo["dims"],
                         coords=gridinfo["coords_te"], name=name)
 
-# Convert SHAP values from standardised units to Kelvin (y was standardised with y_std)
 def to_explanation(values, base, data,gridinfo):
+    """Convert SHAP values from standardised units to Kelvin.
+    LLM-assisted: Claude, created function with description, validated and tested by me
+    """
     return shap.Explanation(values=values * gridinfo["y_std"],
                             base_values=np.full(len(values), float(np.ravel(base)[0]) * gridinfo["y_std"] + gridinfo["y_mean"]),
                             data=data, feature_names=gridinfo["feature_names"])
